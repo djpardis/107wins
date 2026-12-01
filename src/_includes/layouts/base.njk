@@ -22,9 +22,51 @@
   <link rel="stylesheet" href="/css/style.css">
   <script>
     document.addEventListener('DOMContentLoaded', function () {
+      function hasZeroBits(bytes, bits) {
+        var rem = bits;
+        for (var i = 0; i < bytes.length && rem > 0; i++) {
+          if (rem >= 8) { if (bytes[i] !== 0) return false; rem -= 8; }
+          else { return (bytes[i] >> (8 - rem)) === 0; }
+        }
+        return rem <= 0;
+      }
+
+      async function solveStamp(url) {
+        if (!url || !window.crypto || !window.crypto.subtle) return null;
+        var res = await fetch(url, {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+          credentials: 'omit',
+          mode: 'cors'
+        });
+        if (!res.ok) return null;
+        var chal = await res.json().catch(function () { return null; });
+        if (!chal || !chal.required || !chal.salt || !(chal.difficulty > 0)) return null;
+        var enc = new TextEncoder();
+        for (var base = 0; ; base += 64) {
+          var jobs = [];
+          for (var i = 0; i < 64; i++) {
+            jobs.push(crypto.subtle.digest('SHA-256', enc.encode(chal.salt + ':' + (base + i))));
+          }
+          var digests = await Promise.all(jobs);
+          for (var j = 0; j < 64; j++) {
+            if (hasZeroBits(new Uint8Array(digests[j]), chal.difficulty)) {
+              return {
+                salt: chal.salt,
+                difficulty: chal.difficulty,
+                expires_at: chal.expires_at,
+                signature: chal.signature,
+                nonce: base + j
+              };
+            }
+          }
+        }
+      }
+
       document.querySelectorAll('.subscribe-form').forEach(function (form) {
         var endpoint = form.getAttribute('data-action');
         if (!endpoint) return;
+        var challengeUrl = endpoint.replace(/\/api\/subscribe$/, '/api/challenge');
         var source = form.getAttribute('data-source') || '';
         var btn = form.querySelector('.subscribe-submit');
         var emailInput = form.querySelector('input[type="email"]');
@@ -60,12 +102,15 @@
             website: hpInput ? hpInput.value : ''
           };
 
-          fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-            body: JSON.stringify(body),
-            credentials: 'omit',
-            mode: 'cors'
+          (challengeUrl !== endpoint ? solveStamp(challengeUrl) : Promise.resolve(null)).then(function (challenge) {
+            if (challenge) body.challenge = challenge;
+            return fetch(endpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+              body: JSON.stringify(body),
+              credentials: 'omit',
+              mode: 'cors'
+            });
           }).then(function (res) {
             return res.json().then(function (data) {
               return { status: res.status, data: data || {} };
@@ -84,6 +129,8 @@
             var msg;
             if (status === 400 && data.error === 'invalid_email') {
               msg = 'That email looks invalid.';
+            } else if (status === 400 && (data.error === 'challenge_failed' || data.error === 'turnstile_failed')) {
+              msg = 'Verification failed. Please try again.';
             } else if (status === 429) {
               msg = 'Too many tries. Please wait a moment.';
             } else if (status === 502) {
@@ -103,6 +150,7 @@
       document.querySelectorAll('.js-form-worker').forEach(function (form) {
         var endpoint = form.getAttribute('action');
         if (!endpoint) return;
+        var challengeUrl = endpoint.replace(/\/submit\/([^/]+)$/, '/challenge/$1');
 
         var btn = form.querySelector('button[type="submit"]');
         var originalLabel = btn ? btn.textContent : 'Submit';
@@ -133,12 +181,15 @@
             body[key] = value;
           });
 
-          fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-            body: JSON.stringify(body),
-            credentials: 'omit',
-            mode: 'cors'
+          (challengeUrl !== endpoint ? solveStamp(challengeUrl) : Promise.resolve(null)).then(function (challenge) {
+            if (challenge) body.challenge = challenge;
+            return fetch(endpoint, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+              body: JSON.stringify(body),
+              credentials: 'omit',
+              mode: 'cors'
+            });
           }).then(function (res) {
             return res.json().then(function (data) {
               return { ok: res.ok, data: data || {} };
