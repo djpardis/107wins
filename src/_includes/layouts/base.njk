@@ -51,13 +51,15 @@
           var digests = await Promise.all(jobs);
           for (var j = 0; j < 64; j++) {
             if (hasZeroBits(new Uint8Array(digests[j]), chal.difficulty)) {
-              return {
+              var sol = {
                 salt: chal.salt,
                 difficulty: chal.difficulty,
                 expires_at: chal.expires_at,
                 signature: chal.signature,
                 nonce: base + j
               };
+              if (typeof chal.issued_at === 'number') sol.issued_at = chal.issued_at;
+              return sol;
             }
           }
         }
@@ -154,6 +156,22 @@
 
         var btn = form.querySelector('button[type="submit"]');
         var originalLabel = btn ? btn.textContent : 'Submit';
+        var challengePromise = null;
+        var interaction = { keydowns: 0, pastes: 0, focused: new Set() };
+
+        function ensureChallenge() {
+          if (!challengePromise && challengeUrl !== endpoint) {
+            challengePromise = solveStamp(challengeUrl).catch(function () { return null; });
+          }
+          return challengePromise;
+        }
+
+        form.addEventListener('focusin', function (ev) {
+          if (ev.target && ev.target.name) interaction.focused.add(ev.target.name);
+          ensureChallenge();
+        });
+        form.addEventListener('keydown', function () { interaction.keydowns += 1; });
+        form.addEventListener('paste', function () { interaction.pastes += 1; });
 
         function clearMessage() {
           var existing = form.nextElementSibling;
@@ -180,8 +198,20 @@
           new FormData(form).forEach(function (value, key) {
             body[key] = value;
           });
+          body.interaction = {
+            keydowns: interaction.keydowns,
+            pastes: interaction.pastes,
+            focusedFields: interaction.focused.size
+          };
 
-          (challengeUrl !== endpoint ? solveStamp(challengeUrl) : Promise.resolve(null)).then(function (challenge) {
+          (challengeUrl !== endpoint ? ensureChallenge() : Promise.resolve(null)).then(function (challenge) {
+            if (challenge && challenge.expires_at <= Date.now() + 5000) {
+              challengePromise = null;
+              return ensureChallenge();
+            }
+            return challenge;
+          }).then(function (challenge) {
+            challengePromise = null;
             if (challenge) body.challenge = challenge;
             return fetch(endpoint, {
               method: 'POST',
